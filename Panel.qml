@@ -349,21 +349,6 @@ Panel {
           width: parent.width
         }
 
-        // ---------- One-Time EC & RGB Unlock Banner ----------
-        Button {
-          visible: !root.state.hardware.ecDirectReady
-          width: parent.width
-          iconText: "󰌆"
-          text: root.safeText(strings.t("ec.unlockButton"), 48)
-          tooltipText: root.safeText(strings.t("ec.unlockPrompt"), 96)
-          fontSize: Style.font.bodySmall
-          foreground: root.bar ? root.bar.foreground : Commons.Color.foreground
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          bordered: true
-          selected: true
-          onClicked: root.setupDirectPermissions()
-        }
-
         // ---------- Navigation Tabs ----------
         Row {
           id: tabRow
