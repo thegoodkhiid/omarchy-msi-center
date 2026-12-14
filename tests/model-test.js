@@ -70,4 +70,39 @@ assert.strictEqual(state.mystic.brightnessPct, 100, "brightness must clamp to 10
 assert.strictEqual(state.mystic.speedPct, 0, "speed must clamp to >= 0")
 assert(!state.drivers.nvidiaDetail.includes("<"), "driver detail must neutralize markup")
 
+// 5. Root helper path/status sanitization & argument validation
+const spoofedHelperJson = JSON.stringify({
+  hardware: {
+    ecDirectReady: false,
+    mysticDirectReady: true,
+    rootHelperPath: "/tmp/evil-helper",
+    rootHelperVerified: true,
+    rootHelperStatus: "evil-status"
+  }
+})
+const spoofedState = Model.parseAndSanitizeState(spoofedHelperJson)
+assert.strictEqual(spoofedState.hardware.mysticDirectReady, true, "mysticDirectReady should preserve boolean")
+assert.strictEqual(spoofedState.hardware.rootHelperPath, Model.ROOT_HELPER_PATH, "rootHelperPath must stay pinned to canonical path")
+assert.strictEqual(spoofedState.hardware.rootHelperStatus, "missing", "invalid rootHelperStatus must fall back to missing")
+assert.strictEqual(spoofedState.hardware.rootHelperVerified, false, "rootHelperVerified must be false unless status is verified")
+
+assert.strictEqual(Model.validateHelperArgs(["scenario", "extreme"]), true)
+assert.strictEqual(Model.validateHelperArgs(["cooler-boost", "on"]), true)
+assert.strictEqual(Model.validateHelperArgs(["fan-mode", "silent"]), true)
+assert.strictEqual(Model.validateHelperArgs(["turbo", "off"]), true)
+assert.strictEqual(Model.validateHelperArgs(["mystic", "breathing", "#00E5FF", "80", "50"]), true)
+assert.strictEqual(Model.validateHelperArgs(["battery-limit", "80"]), true)
+assert.strictEqual(Model.validateHelperArgs(["webcam", "off"]), true)
+assert.strictEqual(Model.validateHelperArgs(["fn-swap", "on"]), true)
+assert.strictEqual(Model.validateHelperArgs(["usb-share", "off"]), true)
+
+assert.strictEqual(Model.validateHelperArgs(["json"]), false, "telemetry subcommands must be rejected by root helper arg validator")
+assert.strictEqual(Model.validateHelperArgs(["--help"]), false, "flags must be rejected")
+assert.strictEqual(Model.validateHelperArgs(["scenario", "extreme", "extra"]), false, "extra args must be rejected")
+assert.strictEqual(Model.validateHelperArgs(["cooler-boost", "toggle"]), false, "ambiguous toggle must be rejected for root helper")
+assert.strictEqual(Model.validateHelperArgs(["battery-limit", "99"]), false, "out-of-allowlist battery limit must be rejected")
+assert.strictEqual(Model.validateHelperArgs(["mystic", "wave", "red", "100", "50"]), false, "non-hex mystic color must be rejected")
+assert.strictEqual(Model.validateHelperArgs(["mystic", "wave", "#FF0000", "101", "50"]), false, "out-of-range brightness must be rejected")
+assert.strictEqual(Model.validateHelperArgs(["mystic", "wave", "#FF0000", "50", "4"]), false, "out-of-range speed must be rejected")
+
 console.log("All oma.msi-center Model regression tests passed.")

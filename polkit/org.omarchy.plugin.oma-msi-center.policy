@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  Narrowly scoped Polkit policy for the oma.msi-center root-owned helper
+  installed at /usr/local/libexec/oma-msi-center-helper.
+  Every allowed hardware action requires explicit administrator authentication.
+-->
+<policyconfig>
+  <vendor>MSI Center Omarchy Plugin</vendor>
+  <vendor_url>https://github.com/thegoodkhiid/omarchy-msi-center</vendor_url>
+
+  <action id="org.omarchy.plugin.oma-msi-center.scenario">
+    <description>Apply MSI Center power scenario</description>
+    <message>Authentication is required to change the MSI power scenario</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/oma-msi-center-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">scenario</annotate>
+  </action>
+
+  <action id="org.omarchy.plugin.oma-msi-center.cooler-boost">
+    <description>Toggle MSI Cooler Boost fan mode</description>
+    <message>Authentication is required to toggle MSI Cooler Boost</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/oma-msi-center-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">cooler-boost</annotate>
+  </action>
+
+  <action id="org.omarchy.plugin.oma-msi-center.fan-mode">
+    <description>Change MSI fan mode</description>
+    <message>Authentication is required to change the MSI fan mode</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/oma-msi-center-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">fan-mode</annotate>
+  </action>
+
+  <action id="org.omarchy.plugin.oma-msi-center.turbo">
+    <description>Toggle CPU Turbo Boost</description>
+    <message>Authentication is required to toggle CPU Turbo Boost</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/oma-msi-center-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">turbo</annotate>
+  </action>
+
+  <action id="org.omarchy.plugin.oma-msi-center.mystic">
+    <description>Update MSI Mystic Light keyboard lighting</description>
+    <message>Authentication is required to update MSI Mystic Light keyboard lighting</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/oma-msi-center-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">mystic</annotate>
+  </action>
+
+  <action id="org.omarchy.plugin.oma-msi-center.battery-limit">
+    <description>Set MSI battery charge limit</description>
+    <message>Authentication is required to set the MSI battery charge limit</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/oma-msi-center-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">battery-limit</annotate>
+  </action>
+
+  <action id="org.omarchy.plugin.oma-msi-center.webcam">
+    <description>Toggle MSI integrated webcam switch</description>
+    <message>Authentication is required to toggle the MSI integrated webcam switch</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/oma-msi-center-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">webcam</annotate>
+  </action>
+
+  <action id="org.omarchy.plugin.oma-msi-center.fn-swap">
+    <description>Toggle MSI Fn/Super key swap</description>
+    <message>Authentication is required to toggle the MSI Fn/Super key swap</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/oma-msi-center-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">fn-swap</annotate>
+  </action>
+
+  <action id="org.omarchy.plugin.oma-msi-center.usb-share">
+    <description>Toggle MSI USB Power Share</description>
+    <message>Authentication is required to toggle MSI USB Power Share</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/oma-msi-center-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">usb-share</annotate>
+  </action>
+</policyconfig>

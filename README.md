@@ -16,11 +16,41 @@
 omarchy plugin add https://github.com/thegoodkhiid/omarchy-msi-center.git --enable
 ```
 
+#### Install the Verified Root Helper (Required for Hardware Controls)
+
+Telemetry polling runs completely unprivileged. To prevent running any user-writable script from `~/.config/omarchy/plugins/` as root, privileged hardware controls (`scenario`, `cooler-boost`, `fan-mode`, `turbo`, `mystic`, `battery-limit`, `webcam`, `fn-swap`, `usb-share`) only invoke a narrowly scoped, root-owned helper at `/usr/local/libexec/oma-msi-center-helper` after verifying its ownership, permissions, and SHA-256 checksum.
+
+Install the helper and its Polkit policy once as an administrator:
+
+```bash
+sudo install -d -o root -g root -m 0755 /usr/local/libexec
+sudo install -o root -g root -m 0755 \
+  ~/.config/omarchy/plugins/oma.msi-center/bin/msi-center-root-helper \
+  /usr/local/libexec/oma-msi-center-helper
+sudo install -o root -g root -m 0644 \
+  ~/.config/omarchy/plugins/oma.msi-center/polkit/org.omarchy.plugin.oma-msi-center.policy \
+  /usr/share/polkit-1/actions/org.omarchy.plugin.oma-msi-center.policy
+```
+
+#### Optional: Passwordless Mystic Light RGB (via `uaccess`, no root required)
+
+To let your active local desktop session control MSI Mystic Light USB HID (`1462:1603`/`1562`/`1563`/`1564`) directly without `pkexec` or world-writable permissions, install the scoped `udev` `uaccess` rule:
+
+```bash
+sudo install -o root -g root -m 0644 \
+  ~/.config/omarchy/plugins/oma.msi-center/udev/70-oma-msi-center-mystic.rules \
+  /etc/udev/rules.d/70-oma-msi-center-mystic.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=hidraw
+```
+
 ### Update
 
 ```bash
 omarchy plugin update oma.msi-center
 ```
+
+If an update changes the root helper, the panel will notify you of a checksum mismatch; re-run the `sudo install` commands above to refresh `/usr/local/libexec/oma-msi-center-helper` and the Polkit policy.
 
 ### Disable or Uninstall
 
@@ -30,10 +60,13 @@ Temporarily hide it from the status bar without uninstalling:
 omarchy plugin disable oma.msi-center
 ```
 
-Completely remove the plugin:
+Completely remove the plugin (and optionally the root helper, Polkit policy, and udev rule):
 
 ```bash
 omarchy plugin remove oma.msi-center
+sudo rm -f /usr/local/libexec/oma-msi-center-helper \
+  /usr/share/polkit-1/actions/org.omarchy.plugin.oma-msi-center.policy \
+  /etc/udev/rules.d/70-oma-msi-center-mystic.rules
 ```
 
 ---
@@ -87,8 +120,9 @@ omarchy plugin remove oma.msi-center
   - **Show CPU/GPU Temp in Status Bar** — also toggled by **right-clicking** the MSI Center bar icon.
 - **GPU MUX & Display Outputs**:
   - Shows graphics routing mode (`Hybrid / Optimus` or `Discrete PCIe`), dGPU PCI runtime status, and connected display outputs (`eDP-1`, `HDMI-A-1`, `DP-1`, etc.).
-- **Polkit-Gated Hardware Control**:
-  - Telemetry polling runs unprivileged. Privileged hardware actions invoke `bin/msi-center-ctl` via Polkit (`pkexec`), which validates the laptop chassis and MSI `*EMS*` EC firmware signature before performing bounded register writes without loosening `/sys/kernel/debug` or device permissions.
+- **Verified Root-Owned Polkit Helper**:
+  - Telemetry polling runs unprivileged via `bin/msi-center-ctl` (which explicitly refuses to execute as `root`).
+  - When direct hardware access is unavailable, privileged hardware actions verify ownership (`root:root`), symlink-free non-writable paths, permissions, and the pinned SHA-256 checksum of `/usr/local/libexec/oma-msi-center-helper` before invoking it through Polkit (`pkexec`). The helper itself runs under `python3 -I`, self-verifies its canonical path and permissions, enforces a strict argument allowlist, and validates the laptop chassis and MSI `*EMS*` EC firmware signature before any raw EC register write.
 
 ---
 

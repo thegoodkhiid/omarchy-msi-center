@@ -1,6 +1,42 @@
 // Pure data-normalization, markup-neutralization, and state helpers for
 // oma.msi-center. Shared by Panel.qml and regression tests in tests/model-test.js.
 
+var ROOT_HELPER_PATH = "/usr/local/libexec/oma-msi-center-helper"
+var ROOT_HELPER_SHA256 = "128e7e301355b4b739a408caaa8a2517e27de84b66b16fc2c10b1c192eb9ceef"
+
+function validateHelperArgs(args) {
+  if (!Array.isArray(args) || args.length < 2) return false
+  var cmd = String(args[0])
+  if (cmd.indexOf("-") === 0) return false
+
+  if (cmd === "scenario") {
+    return args.length === 2 && ["extreme", "balanced", "silent", "super-battery"].indexOf(args[1]) >= 0
+  }
+  if (cmd === "cooler-boost" || cmd === "turbo" || cmd === "webcam" || cmd === "fn-swap" || cmd === "usb-share") {
+    return args.length === 2 && (args[1] === "on" || args[1] === "off")
+  }
+  if (cmd === "fan-mode") {
+    return args.length === 2 && ["auto", "silent", "advanced"].indexOf(args[1]) >= 0
+  }
+  if (cmd === "battery-limit") {
+    return args.length === 2 && ["60", "80", "100"].indexOf(String(args[1])) >= 0
+  }
+  if (cmd === "mystic") {
+    if (args.length !== 5) return false
+    var mode = String(args[1])
+    var color = String(args[2])
+    var brightStr = String(args[3])
+    var speedStr = String(args[4])
+    if (["steady", "breathing", "wave", "off"].indexOf(mode) < 0) return false
+    if (!/^#[0-9A-Fa-f]{6}$/.test(color)) return false
+    if (!/^[0-9]{1,3}$/.test(brightStr) || !/^[0-9]{1,3}$/.test(speedStr)) return false
+    var bright = Number(brightStr)
+    var speed = Number(speedStr)
+    return bright >= 0 && bright <= 100 && speed >= 5 && speed <= 100
+  }
+  return false
+}
+
 function neutralizeMarkup(value, maxLen) {
   var limit = (typeof maxLen === "number" && maxLen > 0) ? maxLen : 160
   var raw = String(value === undefined || value === null ? "" : value)
@@ -108,7 +144,11 @@ function defaultState() {
       fnWinSwap: false,
       usbPowerShare: false,
       ecDirectReady: false,
-      ecBackend: "wmi"
+      mysticDirectReady: false,
+      ecBackend: "wmi",
+      rootHelperPath: ROOT_HELPER_PATH,
+      rootHelperVerified: false,
+      rootHelperStatus: "missing"
     },
     drivers: {
       nvidiaOk: false,
@@ -231,7 +271,13 @@ function parseAndSanitizeState(rawText) {
     base.hardware.fnWinSwap = !!parsed.hardware.fnWinSwap
     base.hardware.usbPowerShare = !!parsed.hardware.usbPowerShare
     base.hardware.ecDirectReady = !!parsed.hardware.ecDirectReady
+    base.hardware.mysticDirectReady = !!parsed.hardware.mysticDirectReady
     base.hardware.ecBackend = neutralizeMarkup(parsed.hardware.ecBackend || "wmi", 32)
+    base.hardware.rootHelperPath = ROOT_HELPER_PATH
+    var validHelperStatuses = ["verified", "missing", "mismatch", "unsafe"]
+    var rawStatus = String(parsed.hardware.rootHelperStatus || "missing")
+    base.hardware.rootHelperStatus = validHelperStatuses.indexOf(rawStatus) >= 0 ? rawStatus : "missing"
+    base.hardware.rootHelperVerified = (base.hardware.rootHelperStatus === "verified") && !!parsed.hardware.rootHelperVerified
   }
 
   if (parsed.drivers && typeof parsed.drivers === "object") {
@@ -270,6 +316,9 @@ function barLabelForState(state, showTemp, fmt) {
 
 if (typeof module !== "undefined") {
   module.exports = {
+    ROOT_HELPER_PATH: ROOT_HELPER_PATH,
+    ROOT_HELPER_SHA256: ROOT_HELPER_SHA256,
+    validateHelperArgs: validateHelperArgs,
     neutralizeMarkup: neutralizeMarkup,
     clampNumber: clampNumber,
     sanitizeHexColor: sanitizeHexColor,

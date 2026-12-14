@@ -7,22 +7,20 @@
 set -uo pipefail
 
 SCRIPT_PATH="$(realpath "$0")"
+ROOT_HELPER_PATH="/usr/local/libexec/oma-msi-center-helper"
+ROOT_HELPER_SOURCE="$(dirname "$SCRIPT_PATH")/msi-center-root-helper"
+ROOT_HELPER_EXPECTED_SHA256="128e7e301355b4b739a408caaa8a2517e27de84b66b16fc2c10b1c192eb9ceef"
 USER_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/msi-center"
 SYS_STATE_DIR="/var/lib/msi-center"
 MSI_EC_DIR="/sys/devices/platform/msi-ec"
 EC_IO="/sys/kernel/debug/ec/ec0/io"
 
-if [[ $EUID -eq 0 ]]; then
-  ANIM_PID_FILE="/run/msi-center-mystic.pid"
-  STATE_FILE="$SYS_STATE_DIR/state.json"
-else
-  mkdir -p "$USER_STATE_DIR" 2>/dev/null || true
-  ANIM_PID_FILE="$USER_STATE_DIR/mystic-anim.pid"
-  STATE_FILE="$USER_STATE_DIR/state.json"
-  if [[ -f "$SYS_STATE_DIR/state.json" ]]; then
-    if [[ ! -f "$STATE_FILE" || "$SYS_STATE_DIR/state.json" -nt "$STATE_FILE" ]]; then
-      STATE_FILE="$SYS_STATE_DIR/state.json"
-    fi
+mkdir -p "$USER_STATE_DIR" 2>/dev/null || true
+ANIM_PID_FILE="$USER_STATE_DIR/mystic-anim.pid"
+STATE_FILE="$USER_STATE_DIR/state.json"
+if [[ -f "$SYS_STATE_DIR/state.json" ]]; then
+  if [[ ! -f "$STATE_FILE" || "$SYS_STATE_DIR/state.json" -nt "$STATE_FILE" ]]; then
+    STATE_FILE="$SYS_STATE_DIR/state.json"
   fi
 fi
 
@@ -50,14 +48,92 @@ write_state_kv() {
   fi
   local updated
   updated=$(echo "$current" | jq --arg k "$key" --arg v "$val" '.[$k] = $v')
-  if [[ $EUID -eq 0 ]]; then
-    install -d -m 755 -o root -g root "$SYS_STATE_DIR" 2>/dev/null || true
-    printf '%s\n' "$updated" > "$SYS_STATE_DIR/state.json" 2>/dev/null || true
-    chmod 644 "$SYS_STATE_DIR/state.json" 2>/dev/null || true
-  else
-    mkdir -p "$USER_STATE_DIR" 2>/dev/null || true
-    printf '%s\n' "$updated" > "$USER_STATE_DIR/state.json" 2>/dev/null || true
-  fi
+  mkdir -p "$USER_STATE_DIR" 2>/dev/null || true
+  printf '%s\n' "$updated" > "$USER_STATE_DIR/state.json" 2>/dev/null || true
+}
+
+cmd_verify_helper() {
+  local target_path="${1:-$ROOT_HELPER_PATH}"
+  local expected_sha="${2:-$ROOT_HELPER_EXPECTED_SHA256}"
+  python3 -I - "$target_path" "$expected_sha" "$ROOT_HELPER_EXPECTED_SHA256" "$ROOT_HELPER_SOURCE" <<'PY'
+import errno, hashlib, os, re, stat, sys
+
+target_path, arg_sha, pinned_sha, source_path = sys.argv[1:5]
+CANONICAL = "/usr/local/libexec/oma-msi-center-helper"
+
+def fail(status, msg):
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+if target_path != CANONICAL:
+    fail("unsafe", f"Unexpected helper path: {target_path}")
+if not re.fullmatch(r"[0-9a-f]{64}", arg_sha) or arg_sha != pinned_sha:
+    fail("mismatch", "Pinned helper checksum mismatch")
+
+# Verify ancestor directories are real, root-owned, and not group/world writable.
+cur = "/"
+ancestors = ["/"]
+for part in [p for p in CANONICAL.split("/") if p][:-1]:
+    cur = os.path.join(cur, part)
+    ancestors.append(cur)
+
+for anc in ancestors:
+    try:
+        st = os.lstat(anc)
+    except FileNotFoundError:
+        fail("missing", f"Root helper not installed at {CANONICAL}")
+    except OSError:
+        fail("unsafe", f"Cannot inspect directory {anc}")
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        fail("unsafe", f"Unsafe directory component: {anc}")
+    if st.st_uid != 0 or (st.st_mode & 0o022):
+        fail("unsafe", f"Unsafe ownership or permissions on {anc}")
+
+try:
+    fd = os.open(CANONICAL, os.O_RDONLY | os.O_NOFOLLOW)
+except FileNotFoundError:
+    fail("missing", f"Root helper not installed at {CANONICAL}")
+except OSError as exc:
+    if exc.errno == errno.ELOOP:
+        fail("unsafe", f"Root helper at {CANONICAL} must not be a symlink")
+    fail("unsafe", f"Cannot open root helper at {CANONICAL}")
+
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        fail("unsafe", "Root helper is not a regular file")
+    if st.st_uid != 0 or st.st_gid != 0:
+        fail("unsafe", "Root helper must be owned by root:root")
+    if st.st_mode & 0o022:
+        fail("unsafe", "Root helper must not be group/world writable")
+    if st.st_mode & 0o6000:
+        fail("unsafe", "Root helper must not have setuid/setgid bits")
+    if (st.st_mode & 0o111) == 0:
+        fail("unsafe", "Root helper must be executable")
+
+    h = hashlib.sha256()
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        h.update(chunk)
+    actual_sha = h.hexdigest()
+finally:
+    os.close(fd)
+
+if actual_sha != pinned_sha:
+    fail("mismatch", "Root helper checksum mismatch — reinstall from plugin bin/msi-center-root-helper")
+
+if os.path.isfile(source_path):
+    sh = hashlib.sha256()
+    with open(source_path, "rb") as sf:
+        for chunk in iter(lambda: sf.read(65536), b""):
+            sh.update(chunk)
+    if sh.hexdigest() != pinned_sha:
+        fail("mismatch", "Plugin root helper source does not match pinned checksum")
+
+sys.exit(0)
+PY
 }
 
 find_mystic_hidraw() {
@@ -73,27 +149,6 @@ find_mystic_hidraw() {
   return 1
 }
 
-ensure_ec_sys() {
-  if [[ $EUID -ne 0 ]]; then
-    return 1
-  fi
-  if [[ ! -e "$EC_IO" ]]; then
-    modprobe ec_sys write_support=1 2>/dev/null || true
-  fi
-  if [[ -e "/sys/module/ec_sys/parameters/write_support" ]]; then
-    local ws
-    ws=$(cat /sys/module/ec_sys/parameters/write_support 2>/dev/null || echo "N")
-    if [[ "$ws" != "Y" && "$ws" != "1" ]]; then
-      modprobe -r ec_sys 2>/dev/null || true
-      modprobe ec_sys write_support=1 2>/dev/null || true
-    fi
-  fi
-  if [[ -e "$EC_IO" ]]; then
-    return 0
-  fi
-  return 1
-}
-
 # Verify that the system is an MSI laptop with a genuine MSI Embedded Controller
 # firmware string at 0xA0..0xAB (e.g. "17T2EMS1.110") before writing raw EC bytes.
 is_msi_laptop_ec() {
@@ -106,7 +161,7 @@ is_msi_laptop_ec() {
     *) return 1 ;;
   esac
   if [[ ! -r "$EC_IO" ]]; then
-    ensure_ec_sys || return 1
+    return 1
   fi
   local fw
   fw=$(python3 - "$EC_IO" <<'PY' 2>/dev/null || true
@@ -166,7 +221,7 @@ PY
 ec_write_byte() {
   local offset_hex="$1" val_hex="$2"
   if [[ ! -w "$EC_IO" ]]; then
-    ensure_ec_sys || return 1
+    return 1
   fi
   is_msi_laptop_ec || return 1
   python3 - "$EC_IO" "$offset_hex" "$val_hex" <<'PY' 2>/dev/null
@@ -181,7 +236,7 @@ PY
 ec_set_bit() {
   local offset_hex="$1" bit="$2" state="$3"
   if [[ ! -w "$EC_IO" ]]; then
-    ensure_ec_sys || return 1
+    return 1
   fi
   is_msi_laptop_ec || return 1
   python3 - "$EC_IO" "$offset_hex" "$bit" "$state" <<'PY' 2>/dev/null
@@ -203,7 +258,7 @@ PY
 ec_set_mask() {
   local offset_hex="$1" mask_hex="$2" state="$3"
   if [[ ! -w "$EC_IO" ]]; then
-    ensure_ec_sys || return 1
+    return 1
   fi
   is_msi_laptop_ec || return 1
   python3 - "$EC_IO" "$offset_hex" "$mask_hex" "$state" <<'PY' 2>/dev/null
@@ -431,7 +486,7 @@ apply_mystic_hw() {
 
   if [[ -w "$MSI_EC_DIR/kbd_backlight" ]]; then
     echo "$msi_ec_bl" > "$MSI_EC_DIR/kbd_backlight" 2>/dev/null || true
-  elif [[ -w "$EC_IO" || $EUID -eq 0 ]]; then
+  elif [[ -w "$EC_IO" ]]; then
     ec_write_byte 0xD3 "$ec_bl" || true
     if [[ "$ec_bl" != "0x80" ]]; then
       ec_write_byte 0x2C 0x00 || true
@@ -798,7 +853,7 @@ cmd_scenario() {
   if command -v powerprofilesctl >/dev/null 2>&1; then
     powerprofilesctl set "$pp" 2>/dev/null || true
   fi
-  if command -v omarchy-powerprofiles-set >/dev/null 2>&1 && [[ $EUID -ne 0 ]]; then
+  if command -v omarchy-powerprofiles-set >/dev/null 2>&1; then
     omarchy-powerprofiles-set autodetect "$pp" 2>/dev/null || true
   fi
 
@@ -815,7 +870,7 @@ cmd_scenario() {
       silent) echo "comfort" > "$MSI_EC_DIR/shift_mode" 2>/dev/null || true; echo "silent" > "$MSI_EC_DIR/fan_mode" 2>/dev/null || true; echo "off" > "$MSI_EC_DIR/super_battery" 2>/dev/null || true; echo "off" > "$MSI_EC_DIR/cooler_boost" 2>/dev/null || true ;;
       super-battery) echo "eco" > "$MSI_EC_DIR/shift_mode" 2>/dev/null || true; echo "silent" > "$MSI_EC_DIR/fan_mode" 2>/dev/null || true; echo "on" > "$MSI_EC_DIR/super_battery" 2>/dev/null || true; echo "off" > "$MSI_EC_DIR/cooler_boost" 2>/dev/null || true ;;
     esac
-  elif [[ -w "$EC_IO" || $EUID -eq 0 ]]; then
+  elif [[ -w "$EC_IO" ]]; then
     ec_set_bit 0x98 7 "off" || true
     ec_write_byte 0xD2 "$shift_ec" || true
     ec_write_byte 0xD4 "$fan_ec" || true
@@ -856,7 +911,7 @@ cmd_cooler_boost() {
 
   if [[ -w "$MSI_EC_DIR/cooler_boost" ]]; then
     echo "$target" > "$MSI_EC_DIR/cooler_boost" 2>/dev/null || true
-  elif [[ -w "$EC_IO" || $EUID -eq 0 ]]; then
+  elif [[ -w "$EC_IO" ]]; then
     ec_set_bit 0x98 7 "$target" || true
   fi
 }
@@ -876,7 +931,7 @@ cmd_fan_mode() {
     fi
     if [[ -w "$MSI_EC_DIR/cooler_boost" ]]; then
       echo "on" > "$MSI_EC_DIR/cooler_boost" 2>/dev/null || true
-    elif [[ -w "$EC_IO" || $EUID -eq 0 ]]; then
+    elif [[ -w "$EC_IO" ]]; then
       ec_write_byte 0xD4 0x8D || true
       ec_set_bit 0x98 7 "on" || true
     fi
@@ -887,7 +942,7 @@ cmd_fan_mode() {
     fi
     if [[ -w "$MSI_EC_DIR/fan_mode" ]]; then
       echo "$mode" > "$MSI_EC_DIR/fan_mode" 2>/dev/null || true
-    elif [[ -w "$EC_IO" || $EUID -eq 0 ]]; then
+    elif [[ -w "$EC_IO" ]]; then
       ec_set_bit 0x98 7 "off" || true
       if [[ "$mode" == "silent" ]]; then
         ec_write_byte 0xD4 0x1D || true
@@ -1008,7 +1063,7 @@ cmd_battery_limit() {
     fi
   done
 
-  if [[ -w "$EC_IO" || $EUID -eq 0 ]]; then
+  if [[ -w "$EC_IO" ]]; then
     local ec_reg ec_val
     ec_reg=$(detect_battery_ec_reg)
     ec_val=$(printf '0x%02X' $(( 128 + limit )))
@@ -1053,13 +1108,10 @@ cmd_switch() {
   if [[ "$name" == "webcam" ]]; then
     if [[ -w "$MSI_EC_DIR/webcam" ]]; then
       echo "$target" > "$MSI_EC_DIR/webcam" 2>/dev/null || true
-    elif [[ -w "$EC_IO" || $EUID -eq 0 ]]; then
+    elif [[ -w "$EC_IO" ]]; then
       if [[ "$target" == "on" ]]; then
         ec_set_bit 0x2E 1 "on" || true
         ec_set_bit 0x2F 1 "off" || true
-        if [[ $EUID -eq 0 ]]; then
-          modprobe uvcvideo 2>/dev/null || true
-        fi
       else
         ec_set_bit 0x2E 1 "off" || true
         ec_set_bit 0x2F 1 "on" || true
@@ -1072,25 +1124,87 @@ cmd_switch() {
       else
         echo "left" > "$MSI_EC_DIR/win_key" 2>/dev/null || true
       fi
-    elif [[ -w "$EC_IO" || $EUID -eq 0 ]]; then
+    elif [[ -w "$EC_IO" ]]; then
       ec_set_bit 0xE8 4 "$target" || true
     fi
   elif [[ "$name" == "usb-share" ]]; then
     if [[ -w "$MSI_EC_DIR/usb_power" ]]; then
       echo "$target" > "$MSI_EC_DIR/usb_power" 2>/dev/null || true
-    elif [[ -w "$EC_IO" || $EUID -eq 0 ]]; then
+    elif [[ -w "$EC_IO" ]]; then
       ec_set_bit 0xBF 5 "$target" || true
     fi
   fi
 }
 
 cmd_json() {
-  python3 - "$STATE_FILE" "$SCRIPT_PATH" "$EC_IO" <<'PY'
-import glob, json, os, re, subprocess, sys
+  python3 -I - "$USER_STATE_DIR/state.json" "$SYS_STATE_DIR/state.json" "$SCRIPT_PATH" "$EC_IO" "$ROOT_HELPER_PATH" "$ROOT_HELPER_EXPECTED_SHA256" "$ROOT_HELPER_SOURCE" <<'PY'
+import errno, glob, hashlib, json, os, re, stat, subprocess, sys
 
-state_file = sys.argv[1]
-script_path = sys.argv[2]
-ec_io_path = sys.argv[3]
+user_state_file = sys.argv[1]
+sys_state_file = sys.argv[2]
+script_path = sys.argv[3]
+ec_io_path = sys.argv[4]
+root_helper_path = sys.argv[5]
+root_helper_expected_sha = sys.argv[6]
+root_helper_source = sys.argv[7]
+
+def inspect_root_helper(path, expected_sha, source_path):
+    if path != "/usr/local/libexec/oma-msi-center-helper":
+        return "unsafe"
+    cur = "/"
+    ancestors = ["/"]
+    for part in [p for p in path.split("/") if p][:-1]:
+        cur = os.path.join(cur, part)
+        ancestors.append(cur)
+    for anc in ancestors:
+        try:
+            st = os.lstat(anc)
+        except FileNotFoundError:
+            return "missing"
+        except OSError:
+            return "unsafe"
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return "unsafe"
+        if st.st_uid != 0 or (st.st_mode & 0o022):
+            return "unsafe"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return "missing"
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return "unsafe"
+        return "unsafe"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_gid != 0:
+            return "unsafe"
+        if (st.st_mode & 0o022) or (st.st_mode & 0o6000) or (st.st_mode & 0o111) == 0:
+            return "unsafe"
+        h = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            h.update(chunk)
+        actual_sha = h.hexdigest()
+    finally:
+        os.close(fd)
+    if actual_sha != expected_sha:
+        return "mismatch"
+    if os.path.isfile(source_path):
+        try:
+            sh = hashlib.sha256()
+            with open(source_path, "rb") as sf:
+                for chunk in iter(lambda: sf.read(65536), b""):
+                    sh.update(chunk)
+            if sh.hexdigest() != expected_sha:
+                return "mismatch"
+        except OSError:
+            return "mismatch"
+    return "verified"
+
+root_helper_status = inspect_root_helper(root_helper_path, root_helper_expected_sha, root_helper_source)
 
 def read_file(path, default=""):
     try:
@@ -1105,13 +1219,26 @@ def read_int(path, default=0):
     except Exception:
         return default
 
-saved = {}
-if os.path.isfile(state_file):
+def load_json_dict(path):
+    if not os.path.isfile(path):
+        return {}, 0.0
     try:
-        with open(state_file, "r", encoding="utf-8") as f:
-            saved = json.load(f)
+        mtime = os.path.getmtime(path)
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return (data if isinstance(data, dict) else {}), mtime
     except Exception:
-        saved = {}
+        return {}, 0.0
+
+user_saved, user_mtime = load_json_dict(user_state_file)
+sys_saved, sys_mtime = load_json_dict(sys_state_file)
+saved = {}
+if sys_mtime >= user_mtime:
+    saved.update(user_saved)
+    saved.update(sys_saved)
+else:
+    saved.update(sys_saved)
+    saved.update(user_saved)
 
 ec_bytes = None
 if os.access(ec_io_path, os.R_OK):
@@ -1407,14 +1534,16 @@ if not mystic_present and (glob.glob("/sys/class/leds/*kbd_backlight*") or os.pa
     mystic_id = "sysfs-led"
     mystic_hidraw_writable = True
 
+mystic_direct_ready = bool(mystic_present and mystic_hidraw_writable)
+mystic_src = user_saved if (mystic_direct_ready and "mysticMode" in user_saved) else saved
 mystic = {
     "present": mystic_present,
     "deviceName": mystic_name or "MSI MysticLight",
     "deviceId": mystic_id,
-    "mode": saved.get("mysticMode", "steady"),
-    "colorHex": saved.get("mysticColor", "#00E5FF"),
-    "brightnessPct": int(saved.get("mysticBrightness", 100)),
-    "speedPct": int(saved.get("mysticSpeed", 50))
+    "mode": mystic_src.get("mysticMode", "steady"),
+    "colorHex": mystic_src.get("mysticColor", "#00E5FF"),
+    "brightnessPct": int(mystic_src.get("mysticBrightness", 100)),
+    "speedPct": int(mystic_src.get("mysticSpeed", 50))
 }
 
 # 8. Drivers & Kernel Module Health (Intel, AMD, NVIDIA, MediaTek, Qualcomm, Realtek)
@@ -1491,7 +1620,11 @@ hardware = {
     "fnWinSwap": fn_win_swap,
     "usbPowerShare": usb_power_share,
     "ecDirectReady": bool(ec_writable and (mystic_hidraw_writable or not mystic_present)),
-    "ecBackend": ec_backend
+    "mysticDirectReady": mystic_direct_ready,
+    "ecBackend": ec_backend,
+    "rootHelperPath": root_helper_path,
+    "rootHelperVerified": root_helper_status == "verified",
+    "rootHelperStatus": root_helper_status
 }
 
 payload = {
@@ -1537,9 +1670,14 @@ cmd_status() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  if [[ $EUID -eq 0 ]]; then
+    echo "Refusing to run user-writable msi-center-ctl as root; use the verified root helper at $ROOT_HELPER_PATH." >&2
+    exit 1
+  fi
   case "${1:-json}" in
     json) cmd_json ;;
     status) cmd_status ;;
+    verify-helper) shift; cmd_verify_helper "$@" ;;
     scenario) shift; cmd_scenario "$@" ;;
     cooler-boost) shift; cmd_cooler_boost "$@" ;;
     fan-mode) shift; cmd_fan_mode "$@" ;;
@@ -1550,7 +1688,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     fn-swap) shift; cmd_switch fn-swap "$@" ;;
     usb-share) shift; cmd_switch usb-share "$@" ;;
     *)
-      echo "Usage: msi-center-ctl {json|status|scenario|cooler-boost|fan-mode|turbo|mystic|battery-limit|webcam|fn-swap|usb-share}" >&2
+      echo "Usage: msi-center-ctl {json|status|verify-helper|scenario|cooler-boost|fan-mode|turbo|mystic|battery-limit|webcam|fn-swap|usb-share}" >&2
       exit 1
       ;;
   esac

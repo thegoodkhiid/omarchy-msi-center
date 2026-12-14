@@ -22,7 +22,7 @@
   "section.batteryMaster": "BATTERY MASTER · CHARGE LIMIT",
   "section.hardwareSwitches": "GENERAL HARDWARE SWITCHES",
   "section.gpuDisplay": "GPU MUX & DISPLAY OUTPUTS",
-  "section.ecAccess": "DIRECT HARDWARE ACCESS",
+  "section.ecAccess": "PRIVILEGED HARDWARE HELPER",
   "metric.cpu": "CPU",
   "metric.gpu": "RTX dGPU",
   "metric.vram": "VRAM",
@@ -93,9 +93,15 @@
     "one": "%1 active display (%2)",
     "other": "%1 active displays (%2)"
   },
-  "ec.ready": "Direct EC & Mystic Light permissions enabled",
-  "ec.unlockPrompt": "Unlock passwordless EC & RGB control (Polkit)",
-  "ec.unlockButton": "Unlock Direct EC & RGB Control",
-  "ec.unlockedButton": "Re-verify Hardware Permissions",
+  "helper.label": "Root Helper",
+  "helper.direct": "Direct hardware access active",
+  "helper.verified": "Verified (%1)",
+  "helper.missing": "Not installed — see README",
+  "helper.mismatch": "Out of date — reinstall helper",
+  "helper.unsafe": "Failed ownership/permission check",
+  "helper.errorMissing": "Privileged actions require the verified root helper at %1. See README to install.",
+  "helper.errorMismatch": "Installed root helper at %1 does not match this plugin version. Reinstall it (see README).",
+  "helper.errorUnsafe": "Refusing to run %1: helper failed root ownership/permission verification.",
+  "helper.authCancelled": "Authentication cancelled",
   "status.applying": "Applying %1…"
 }

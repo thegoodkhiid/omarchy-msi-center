@@ -17,7 +17,11 @@ Panel {
     directory: Qt.resolvedUrl("i18n")
   }
 
+  // Unprivileged telemetry / verifier script inside the plugin checkout (NEVER passed to pkexec).
   readonly property string ctlScript: decodeURIComponent(String(Qt.resolvedUrl("bin/msi-center-ctl")).replace(/^(file|qs):\/\//, ""))
+  // Fixed, admin-installed, root-owned helper verified before every privileged action.
+  readonly property string rootHelperPath: Model.ROOT_HELPER_PATH
+  readonly property string rootHelperSha256: Model.ROOT_HELPER_SHA256
   readonly property bool showBarTemp: setting("showBarTemp", false) === true
   readonly property real openPanelIndicatorWidth: showBarTemp && !button.vertical ? button.glyphPaintedWidth : 0
 
@@ -25,6 +29,7 @@ Panel {
   property string activeTab: "monitor"
   property string busyText: ""
   property string errorText: ""
+  property var pendingHelperArgs: null
 
   readonly property var tabs: [
     { id: "monitor",   icon: "󰍛", label: strings.t("tab.monitor") },
@@ -102,15 +107,51 @@ Panel {
     if (!statusProc.running) statusProc.running = true
   }
 
+  function helperBlockedMessage() {
+    var status = state.hardware ? state.hardware.rootHelperStatus : "missing"
+    if (status === "mismatch") return strings.t("helper.errorMismatch").arg(root.rootHelperPath)
+    if (status === "unsafe") return strings.t("helper.errorUnsafe").arg(root.rootHelperPath)
+    return strings.t("helper.errorMissing").arg(root.rootHelperPath)
+  }
+
+  function helperStatusDetail() {
+    if (state.hardware && state.hardware.ecDirectReady) return strings.t("helper.direct")
+    var status = state.hardware ? state.hardware.rootHelperStatus : "missing"
+    if (status === "verified") return strings.t("helper.verified").arg(root.rootHelperPath)
+    if (status === "mismatch") return strings.t("helper.mismatch")
+    if (status === "unsafe") return strings.t("helper.unsafe")
+    return strings.t("helper.missing")
+  }
+
+  function canRunPrivileged() {
+    return !!(state.hardware && (state.hardware.ecDirectReady || state.hardware.rootHelperVerified))
+  }
+
+  function canRunMystic() {
+    return !!(state.hardware && (state.hardware.mysticDirectReady || state.hardware.ecDirectReady || state.hardware.rootHelperVerified))
+  }
+
   function runCommand(args, label, needsPkexec) {
-    if (actionProc.running) return
+    if (actionProc.running || verifyHelperProc.running) return
+    if (!Model.validateHelperArgs(args)) {
+      errorText = "Invalid hardware command arguments"
+      return
+    }
+    if (needsPkexec && !state.hardware.ecDirectReady) {
+      if (!state.hardware.rootHelperVerified) {
+        errorText = helperBlockedMessage()
+        return
+      }
+      errorText = ""
+      busyText = strings.t("status.applying").arg(safeText(label, 48))
+      pendingHelperArgs = args.slice()
+      verifyHelperProc.command = [root.ctlScript, "verify-helper", root.rootHelperPath, root.rootHelperSha256]
+      verifyHelperProc.running = true
+      return
+    }
     errorText = ""
     busyText = strings.t("status.applying").arg(safeText(label, 48))
-    if (needsPkexec && !state.hardware.ecDirectReady) {
-      actionProc.command = ["pkexec", root.ctlScript].concat(args)
-    } else {
-      actionProc.command = [root.ctlScript].concat(args)
-    }
+    actionProc.command = [root.ctlScript].concat(args)
     actionProc.running = true
   }
 
@@ -121,6 +162,7 @@ Panel {
   }
 
   function setScenario(id) {
+    if (!canRunPrivileged()) { errorText = helperBlockedMessage(); return }
     mutateState(function(s) {
       s.scenario = id
       s.coolerBoost = false
@@ -131,6 +173,7 @@ Panel {
   }
 
   function toggleCoolerBoost() {
+    if (!canRunPrivileged()) { errorText = helperBlockedMessage(); return }
     var nextBool = !state.coolerBoost
     var next = nextBool ? "on" : "off"
     mutateState(function(s) {
@@ -141,6 +184,7 @@ Panel {
   }
 
   function setFanMode(mode) {
+    if (!canRunPrivileged()) { errorText = helperBlockedMessage(); return }
     mutateState(function(s) {
       s.fanMode = mode
       s.coolerBoost = (mode === "advanced")
@@ -149,6 +193,7 @@ Panel {
   }
 
   function toggleCpuTurbo() {
+    if (!canRunPrivileged()) { errorText = helperBlockedMessage(); return }
     var nextBool = !state.cpuTurbo
     var next = nextBool ? "on" : "off"
     mutateState(function(s) { s.cpuTurbo = nextBool })
@@ -156,7 +201,9 @@ Panel {
   }
 
   function applyMystic(mode, colorHex, brightnessPct, speedPct) {
-    var m = mode || state.mystic.mode || "steady"
+    if (!canRunMystic()) { errorText = helperBlockedMessage(); return }
+    var rawMode = mode || state.mystic.mode || "steady"
+    var m = ["steady", "breathing", "wave", "off"].indexOf(rawMode) >= 0 ? rawMode : "steady"
     var c = Model.sanitizeHexColor(colorHex || state.mystic.colorHex, "#FF1E1E")
     var bNum = Math.round(Model.clampNumber(brightnessPct !== undefined ? brightnessPct : state.mystic.brightnessPct, 0, 100, 100))
     var sNum = Math.round(Model.clampNumber(speedPct !== undefined ? speedPct : state.mystic.speedPct, 5, 100, 50))
@@ -168,15 +215,19 @@ Panel {
       s.mystic.brightnessPct = bNum
       s.mystic.speedPct = sNum
     })
-    runCommand(["mystic", m, c, b, sp], strings.t("tab.mystic"), true)
+    var needsRoot = !(state.hardware && (state.hardware.mysticDirectReady || state.hardware.ecDirectReady))
+    runCommand(["mystic", m, c, b, sp], strings.t("tab.mystic"), needsRoot)
   }
 
   function setBatteryLimit(limit) {
-    mutateState(function(s) { s.battery.chargeLimit = limit })
-    runCommand(["battery-limit", String(limit)], String(limit) + "%", true)
+    if (!canRunPrivileged()) { errorText = helperBlockedMessage(); return }
+    var validLimit = (limit === 60 || limit === 80 || limit === 100) ? limit : 80
+    mutateState(function(s) { s.battery.chargeLimit = validLimit })
+    runCommand(["battery-limit", String(validLimit)], String(validLimit) + "%", true)
   }
 
   function toggleHardwareSwitch(switchName, currentVal, label) {
+    if (!canRunPrivileged()) { errorText = helperBlockedMessage(); return }
     var nextBool = !currentVal
     var next = nextBool ? "on" : "off"
     mutateState(function(s) {
@@ -244,12 +295,30 @@ Panel {
   }
 
   Process {
+    id: verifyHelperProc
+    stderr: StdioCollector { id: verifyErr; waitForEnd: true }
+    onExited: function(code) {
+      var argsToRun = root.pendingHelperArgs
+      root.pendingHelperArgs = null
+      if (code === 0 && argsToRun && Model.validateHelperArgs(argsToRun)) {
+        actionProc.command = ["pkexec", root.rootHelperPath].concat(argsToRun)
+        actionProc.running = true
+      } else {
+        root.busyText = ""
+        var rawErr = String(verifyErr.text || "").trim().split("\n").pop()
+        root.errorText = root.safeText(rawErr || root.helperBlockedMessage(), 140)
+        root.refresh()
+      }
+    }
+  }
+
+  Process {
     id: actionProc
     stderr: StdioCollector { id: actionErr; waitForEnd: true }
     onExited: function(code) {
       root.busyText = ""
       if (code === 126 || code === 127) {
-        root.errorText = "Authentication cancelled"
+        root.errorText = strings.t("helper.authCancelled")
       } else if (code !== 0) {
         var rawErr = String(actionErr.text || "Command failed").trim().split("\n").pop()
         root.errorText = root.safeText(rawErr, 120)
@@ -599,7 +668,7 @@ Panel {
           SwitchRow {
             label: strings.t("cooling.coolerBoost")
             checked: root.state.coolerBoost
-            busy: actionProc.running
+            busy: actionProc.running || verifyHelperProc.running
             onToggled: root.toggleCoolerBoost()
           }
 
@@ -640,7 +709,7 @@ Panel {
           SwitchRow {
             label: strings.t("cpu.turboBoost")
             checked: root.state.cpuTurbo
-            busy: actionProc.running
+            busy: actionProc.running || verifyHelperProc.running
             onToggled: root.toggleCpuTurbo()
           }
         }
@@ -894,21 +963,21 @@ Panel {
             SwitchRow {
               label: strings.t("hw.webcam")
               checked: root.state.hardware.webcamEnabled
-              busy: actionProc.running
+              busy: actionProc.running || verifyHelperProc.running
               onToggled: root.toggleHardwareSwitch("webcam", root.state.hardware.webcamEnabled, strings.t("hw.webcam"))
             }
 
             SwitchRow {
               label: strings.t("hw.fnSwap")
               checked: root.state.hardware.fnWinSwap
-              busy: actionProc.running
+              busy: actionProc.running || verifyHelperProc.running
               onToggled: root.toggleHardwareSwitch("fn-swap", root.state.hardware.fnWinSwap, strings.t("hw.fnSwap"))
             }
 
             SwitchRow {
               label: strings.t("hw.usbShare")
               checked: root.state.hardware.usbPowerShare
-              busy: actionProc.running
+              busy: actionProc.running || verifyHelperProc.running
               onToggled: root.toggleHardwareSwitch("usb-share", root.state.hardware.usbPowerShare, strings.t("hw.usbShare"))
             }
 
@@ -942,6 +1011,22 @@ Panel {
               var listStr = count > 0 ? root.state.gpu.displays.join(", ") : "—"
               return strings.tn("hw.displays", count).arg(root.fmtNum(count)).arg(listStr)
             }
+          }
+
+          PanelSeparator {
+            foreground: root.bar ? root.bar.foreground : Commons.Color.foreground
+          }
+
+          PanelSectionHeader {
+            text: root.safeText(strings.t("section.ecAccess"), 48)
+            foreground: root.bar ? root.bar.foreground : Commons.Color.foreground
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          }
+
+          DriverRow {
+            label: strings.t("helper.label")
+            ok: root.canRunPrivileged()
+            detail: root.safeText(root.helperStatusDetail(), 64)
           }
         }
       }
